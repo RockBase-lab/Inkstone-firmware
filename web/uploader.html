@@ -90,6 +90,7 @@
   <div class="row">
     <select id="modelSel">
       <option value="nm4c">NM-EPD-420-4C · 400×300 · 4 colors</option>
+      <option value="nm6c">NM-EPD-420-6C · 400×300 · 6 colors</option>
       <option value="e6">Spectra-e6 · 1200×1600 · 6 colors</option>
     </select>
     <span class="pv-note" id="modelNote"></span>
@@ -223,7 +224,10 @@ const I18N = {
     s4:"4 · Push to device", send:"Show on display (~30 s)", sendE6:"Show on display (~40 s)",
     algoDefault:"DEFAULT · faithful", algoDefaultNote:"Floyd–Steinberg",
     algoRetro:"RETRO · vintage", algoRetroNote:"OKLab + hue mask",
-    algoE6:"E6 · Floyd–Steinberg", algoE6Note:"1200×1600 · 6 colors",
+    algoE6:"E6 · Floyd–Steinberg", algoNm6:"SSD2693 · Floyd–Steinberg",
+    algo6Note:"%W×%H · 6 colors",
+    modelMismatch:"The selected preview model does not match the connected device.",
+    panelFailed:"The display refresh failed. Check the panel connection and reboot.",
     pxView:"Pixel view", screenView:"Screen effect",
     useDefault:"Use this one", useRetro:"Use this one",
     chosenMark:"Selected ✓",
@@ -239,7 +243,7 @@ const I18N = {
     connecting:"Connecting to device…", noConn:"Cannot reach device",
     picked:"Picked: ", pickedRe:" (click to re-pick)",
     decodeFail:"Image decode failed: ",
-    uploading:"Uploading…", accepted:"Accepted, refreshing (~30 s)…",
+    uploading:"Uploading…", accepted:"Accepted. The display is refreshing…",
     done:"Refresh done ✓ Device will sleep when idle",
     fail:"Upload failed (", netErr:"Network error",
     busy:"refreshing", idle:"idle", battery:"Battery", refresh:"Refresh",
@@ -261,7 +265,10 @@ const I18N = {
     s4:"4 · 上传到设备", send:"刷屏显示（约 30 秒）", sendE6:"刷屏显示（约 40 秒）",
     algoDefault:"DEFAULT · 保真", algoDefaultNote:"Floyd–Steinberg",
     algoRetro:"RETRO · 复古", algoRetroNote:"OKLab + 色相掩码",
-    algoE6:"E6 · Floyd–Steinberg", algoE6Note:"1200×1600 · 6 色",
+    algoE6:"E6 · Floyd–Steinberg", algoNm6:"SSD2693 · Floyd–Steinberg",
+    algo6Note:"%W×%H · 6 色",
+    modelMismatch:"所选预览型号与当前连接的设备不符，无法下发。",
+    panelFailed:"屏幕刷新失败，请检查屏幕连接后重启设备。",
     pxView:"像素视图", screenView:"屏幕效果",
     useDefault:"用这个推送", useRetro:"用这个推送",
     chosenMark:"已选中 ✓",
@@ -277,7 +284,7 @@ const I18N = {
     connecting:"连接设备中…", noConn:"无法连接设备",
     picked:"已选择：", pickedRe:"（点击可重新选择）",
     decodeFail:"图片解码失败：",
-    uploading:"上传中…", accepted:"已接受，设备刷新中（约 30 秒）…",
+    uploading:"上传中…", accepted:"已接受，设备正在刷新…",
     done:"刷新完成 ✓ 设备将在空闲后自动休眠",
     fail:"上传失败 (", netErr:"网络错误",
     busy:"刷新中", idle:"空闲", battery:"电量", refresh:"刷新状态",
@@ -313,21 +320,30 @@ $("langBtn").onclick = () => {
    (byte = c0<<6|c1<<4|c2<<2|c3; 0=black 1=white 2=yellow 3=red), byte-identical
    to tools/convert_image.py and the firmware.
 
-   6-color model (Spectra-e6): web/e6_core.js, Floyd-Steinberg only (step 1 of
-   the E6 port), producing the 960000-byte 4bpp frame (byte = c0<<4|c1; nibble =
-   GxEPD2 index 0=black 1=white 2=green 3=blue 4=red 5=yellow), byte-identical
-   to the firmware's quantizePack6().
-
-   Preview colours (PAL_VIEW / RETRO_PAL_VIEW / E6_PAL_VIEW) never reach the
-   wire.                                                                            */
+   Six-color models use web/e6_core.js, Floyd–Steinberg, 4bpp (two pixels per
+   byte, even x high). SSD2693 uses native color IDs; E6 uses GxEPD2 indices.
+   Preview colors are approximate and never affect the bytes sent. */
 const MODELS = {
-  nm4c: { key:"nm4c", w:400,  h:300,  colors:4, frameBytes:30000,  ratio:"4:3" },
-  e6:   { key:"e6",   w:1200, h:1600, colors:6, frameBytes:960000, ratio:"3:4" }
+  nm4c: { key:"nm4c", board:"NM-EPD-420-4C", format:"bwry-2bpp",
+          w:400, h:300, colors:4, frameBytes:30000, ratio:"4:3" },
+  nm6c: { key:"nm6c", board:"NM-EPD-420-6C", format:"ssd2693-4bpp",
+          w:400, h:300, colors:6, frameBytes:60000, ratio:"4:3",
+          wireCodes:SSD2693_WIRE_CODES, viewOrder:SSD2693_VIEW_ORDER },
+  e6:   { key:"e6", board:"ESP32-C5-Spectra-E6", format:"spectra-e6-4bpp",
+          w:1200, h:1600, colors:6, frameBytes:960000, ratio:"3:4",
+          wireCodes:E6_WIRE_CODES, viewOrder:E6_VIEW_ORDER }
 };
-/* Manual choice persists; until the user picks one, the model follows whatever
-   the connected device reports via /status ("colors"). */
-let model = MODELS[localStorage.getItem("ink_model") === "e6" ? "e6" : "nm4c"];
-let modelAuto = localStorage.getItem("ink_model") == null;
+const storedModel = localStorage.getItem("ink_model");
+let modelAuto = !Object.hasOwn(MODELS, storedModel);
+let model = modelAuto ? MODELS.nm4c : MODELS[storedModel];
+let deviceModel = null;
+
+function modelFromStatus(s) {
+  const candidates = Object.values(MODELS);
+  if (s.frame_format) return candidates.find(m => m.format === s.frame_format) || null;
+  return candidates.find(m => m.board === s.board) ||
+         candidates.find(m => m.w === s.epd_w && m.h === s.epd_h && m.colors === s.colors) || null;
+}
 let W = model.w, H = model.h, FRAME_BYTES = model.frameBytes;
 const PAL_PACK = [[0,0,0],[255,255,255],[255,210,0],[200,30,30]];
 const PAL_VIEW = [[20,20,20],[245,243,235],[225,190,25],[185,45,40]];
@@ -345,14 +361,18 @@ let quantizeSeq = 0;
 
 /* Texts that depend on the selected model (re-applied after every language
    switch, because applyLang() resets all data-i18n elements). */
+function defaultAlgoName() {
+  return t(model.key === "e6" ? "algoE6" : model.key === "nm6c" ? "algoNm6" : "algoDefault");
+}
 function refreshModelUI() {
-  const e6 = model.colors === 6;
+  const sixColor = model.colors === 6;
   $("s2h").textContent = t("s2").replace("%R", effRatio());
-  document.querySelector('[data-i18n="s3"], [data-i18n="s3e6"]')
-    .textContent = t(e6 ? "s3e6" : "s3");
-  $("titleDefault").textContent = t(e6 ? "algoE6" : "algoDefault");
-  $("noteDefault").textContent = t(e6 ? "algoE6Note" : "algoDefaultNote");
-  $("sendBtn").textContent = t(e6 ? "sendE6" : "send");
+  document.querySelector('[data-i18n="s3"]')
+    .textContent = t(sixColor ? "s3e6" : "s3");
+  $("titleDefault").textContent = defaultAlgoName();
+  $("noteDefault").textContent = sixColor
+    ? t("algo6Note").replace("%W", W).replace("%H", H) : t("algoDefaultNote");
+  $("sendBtn").textContent = t(model.key === "e6" ? "sendE6" : "send");
   updatePxToggle();
 }
 
@@ -364,13 +384,12 @@ function setModel(key, fromUser) {
     localStorage.setItem("ink_model", model.key);
   }
   $("modelSel").value = model.key;
-  const e6 = model.colors === 6;
-  $("paneRetro").classList.toggle("hidden", e6);
+  $("paneRetro").classList.toggle("hidden", model.colors === 6);
   for (const id of ["prevDefault", "prevRetro"]) {
     $(id).width = W; $(id).height = H;
   }
   /* Portrait model gets a taller crop canvas so the 3:4 rect stays usable */
-  cv.height = e6 ? 480 : 360;
+  cv.height = H > W ? 480 : 360;
   chosen = "default";
   frames.default = frames.retro = null;
   $("sendBtn").disabled = true;
@@ -670,20 +689,21 @@ function downscaleInto(srcCanvas, dst) {
 }
 function paintE6(frame) {
   const dst = $("prevDefault");
-  if (e6Smooth) {
+  const image = e6FrameToImageData(frame, W, H, model.viewOrder);
+  if (model.key === "e6" && e6Smooth) {
     dst.width = 480; dst.height = 640;   /* ~2.5x box average of the frame */
     const full = document.createElement("canvas");
     full.width = W; full.height = H;
-    full.getContext("2d").putImageData(e6FrameToImageData(frame), 0, 0);
+    full.getContext("2d").putImageData(image, 0, 0);
     downscaleInto(full, dst);
   } else {
     dst.width = W; dst.height = H;
-    dst.getContext("2d").putImageData(e6FrameToImageData(frame), 0, 0);
+    dst.getContext("2d").putImageData(image, 0, 0);
   }
 }
 function updatePxToggle() {
   const btn = $("pxToggle");
-  btn.classList.toggle("hidden", model.colors !== 6);
+  btn.classList.toggle("hidden", model.key !== "e6");
   btn.textContent = e6Smooth ? t("pxView") : t("screenView");
 }
 $("pxToggle").onclick = () => {
@@ -715,9 +735,8 @@ async function quantize() {
                                      adjustments.saturation, adjustments.contrast, toneCurve);
 
   if (e6) {
-    /* SPECTRA-E6: one profile only (step 1) — 6-color Floyd-Steinberg,
-       byte-identical to the firmware's quantizePack6(). */
-    frames.default = e6QuantizeFS(adjusted.rgba);
+    /* Both 6-color models use Floyd–Steinberg with model-specific wire codes. */
+    frames.default = e6QuantizeFS(adjusted.rgba, W, H, model.wireCodes);
     frames.retro = null;
     paintE6(frames.default);
   } else {
@@ -793,8 +812,7 @@ function updateChosen() {
     b.textContent = t(on ? "chosenMark"
                          : (b.dataset.profile === "retro" ? "useRetro" : "useDefault"));
   });
-  const name = model.colors === 6 ? t("algoE6")
-             : t(chosen === "retro" ? "algoRetro" : "algoDefault");
+  const name = chosen === "retro" ? t("algoRetro") : defaultAlgoName();
   $("chosenNote").textContent = frames[chosen] ? t("chosen") + name : "";
 }
 document.querySelectorAll(".pv-pick").forEach(btn => {
@@ -809,7 +827,8 @@ document.querySelectorAll(".pv-pick").forEach(btn => {
 /* ---------- Upload + status polling ---------- */
 $("sendBtn").onclick = () => {
   const frame = frames[chosen];
-  if (!frame) { msg(t("chosenNone"), "err"); return; }
+  if (!frame || frame.length !== FRAME_BYTES) { msg(t("chosenNone"), "err"); return; }
+  if (deviceModel && deviceModel !== model) { msg(t("modelMismatch"), "err"); return; }
   $("sendBtn").disabled = true;
   uploadInProgress = true;
   msg(t("uploading"), "info");
@@ -841,8 +860,8 @@ $("sendBtn").onclick = () => {
 function pollBusy() {
   fetch("/status").then(r => r.json()).then(s => {
     if (s.busy) { setTimeout(pollBusy, 2000); return; }
-    $("bar").style.width = "100%";
-    msg(t("done"), "ok");
+    $("bar").style.width = s.refresh_failed ? "0" : "100%";
+    msg(t(s.refresh_failed ? "panelFailed" : "done"), s.refresh_failed ? "err" : "ok");
     uploadInProgress = false;
     $("sendBtn").disabled = !frames[chosen];
   }).catch(() => setTimeout(pollBusy, 3000));
@@ -856,11 +875,9 @@ async function refreshInfo() {
     $("modeBadge").textContent = s.mode === "ap" ? t("modeAP") : "STA";
     $("devInfo").textContent = s.board + " · fw " + s.fw + " · " + s.ip;
     $("modelNote").textContent = s.board ? t("detected") + s.board : "";
-    /* Until the user picks a model manually, follow the connected device */
-    if (modelAuto && (s.colors === 4 || s.colors === 6)) {
-      const key = s.colors === 6 ? "e6" : "nm4c";
-      if (key !== model.key) setModel(key, false);
-    }
+    /* Unless manually overridden for preview, follow the device wire format. */
+    deviceModel = modelFromStatus(s);
+    if (modelAuto && deviceModel && deviceModel !== model) setModel(deviceModel.key, false);
     $("statusBox").innerHTML =
       "<b>" + t("battery") + "</b> " + s.battery_mv + " mV · <b>" + t("refresh") + "</b> " +
       (s.busy ? t("busy") : t("idle")) +

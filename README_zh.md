@@ -10,8 +10,8 @@ Inkstone-firmware 为RockBase-iot 为其系列墨水屏设备开发的本地固�
 
 ## 项目特点：
 
-- 设备自托管上传页（STA `inkstone.local` 或 AP `192.168.4.1`），浏览器端 Floyd-Steinberg 四色量化，原始 2bpp 位流直写面板；页面中英双语（默认英文）。
-- 新增RETRO抖动算法，与现有Floyd-Steinberg四色量化算法共存，为用户提供两种不一样的图像处理效果。
+- 设备自托管上传页（STA `inkstone.local` 或 AP `192.168.4.1`），按设备型号用四或六色 Floyd–Steinberg 抖动，预览后发送同一帧数据；页面中英双语（默认英文）。
+- 四色屏额外支持 RETRO 抖动，可与 Floyd–Steinberg 并排对比；六色屏使用六色调色板。
 - `/api/v1/*` Bearer 鉴权 API，raw / JPEG / PNG 三通道，限频保护（ MIN_REFRESH_INTERVAL_S = 60 s），窗口式深度睡眠；
 - 支持开放模式（`POST /api/v1/auth {"open":true}`，家用免 token）。
 - **支持多 board 框架**：板级常量全部在 `src/boards/*.h`，新增Board参考 [docs/PORTING.md](docs/PORTING.md)。
@@ -24,7 +24,14 @@ Inkstone-firmware 为RockBase-iot 为其系列墨水屏设备开发的本地固�
 ```bash
 pio run -e nm-epd-420-4c        # 编译 + 产出 inkstone-nm-epd-420-4c.bin（0x0 合并固件）
 pio run -e nm-epd-420-4c -t upload
+pio run -e NM-EPD-420-6C       # 产出 inkstone-NM-EPD-420-6C.bin（0x0 合并固件）
 ```
+
+**NM-EPD-420-6C** 使用 400×300 的 HINK-T042A02（SSD2693ZA），仅支持全刷。
+设备网页自动识别型号，也可手动选择六色屏预览；发送的是预览所用的同一份 60,000 字节原生 4bpp 帧。
+自行调用原始帧接口时，色码为黑 `0`、白 `1`、黄 `2`、红 `3`、蓝 `5`、绿 `6`，偶数列在高半字节。
+
+**硬件注意：不要把该屏直接插到原版 NM-EPD-420 V1.0 后上电。** 原板把屏端第 16 脚接到了 3.3 V，升压回路也与屏厂参考不同。仅用于已完成电气适配的板卡或转接板。
 
 构建基线：pioarduino 54.x（arduino-esp32 3.1 + IDF 5.3），与
 [RockBase-iot/NM-EPD-420](https://github.com/RockBase-iot/NM-EPD-420)

@@ -12,13 +12,10 @@ series: zero installation, fully local. Open the device page in a browser
 push to the panel; AI agents and scripts can push directly through an
 authenticated HTTP API.
 
-- **Phase 1**: The device self-hosts an upload page (STA `inkstone.local`
-  or AP `192.168.4.1`). The page renders the image under **two quantization
-  algorithms side by side** — `default` (luma-weighted Floyd–Steinberg) and
-  `retro` (OKLab + panel-calibrated warm palette + hue-aware masking) — and the
-  user picks one to push. The chosen frame is quantized in the browser and sent
-  as a raw 2bpp bitstream written straight to the panel. The page is bilingual
-  (English / 中文, defaults to English).
+- The device self-hosts a bilingual upload page (STA `inkstone.local` or AP
+  `192.168.4.1`). The browser previews and sends the same packed frame, using
+  Floyd–Steinberg with the detected model's four- or six-color palette.
+  Four-color panels also offer a side-by-side `retro` preview.
 - **Phase 2**: `/api/v1/*` Bearer-authenticated API with raw / JPEG / PNG
   channels, `?profile=default|retro|none` selection, refresh-rate protection
   (60 s during debugging; 600 s recommended for production), and windowed deep
@@ -30,10 +27,8 @@ authenticated HTTP API.
   looking up the device IP. The AP hotspot remains `Inkstone-XXXXXX` to
   distinguish devices during setup. Only one device using this hostname should
   be active on the same LAN.
-- **Phase 3**: reserved for multi-color preview options (e.g. 6-color panels)
-  and direct image push over the API for AI and script callers.
 
-### Two quantization profiles
+### Two quantization profiles for four-color panels
 
 Neither is strictly better — they optimise different things, which is exactly
 why the page shows both.
@@ -60,7 +55,18 @@ contract that makes it hold is documented in [docs/RETRO.md](docs/RETRO.md).
 ```bash
 pio run -e nm-epd-420-4c        # compile + produce inkstone-nm-epd-420-4c.bin (merged 0x0 image)
 pio run -e nm-epd-420-4c -t upload
+pio run -e NM-EPD-420-6C       # produces inkstone-NM-EPD-420-6C.bin (merged 0x0 image)
 ```
+
+**NM-EPD-420-6C:** HINK-T042A02 / SSD2693ZA, 400×300, full refresh only.
+The web uploader auto-detects the panel and sends a 60,000-byte native 4bpp
+frame. Direct raw API clients must use SSD2693 color IDs (black `0`, white `1`,
+yellow `2`, red `3`, blue `5`, green `6`), even x in the high nibble.
+
+**Hardware warning:** Use only with an electrically compatible board or
+adapter. The original NM-EPD-420 V1.0 ties panel pin 16 to 3.3 V and its boost
+circuit differs from the panel reference. Do not connect this panel directly
+and power it on with that original board.
 
 Baseline: pioarduino 54.x (arduino-esp32 3.1 + IDF 5.3), aligned with the
 [RockBase-iot/NM-EPD-420](https://github.com/RockBase-iot/NM-EPD-420) factory

@@ -37,7 +37,7 @@ static String statusJson() {
         "{\"busy\":%s,\"last_update\":%u,\"battery_mv\":%u,"
         "\"ip\":\"%s\",\"ssid\":\"%s\",\"mode\":\"%s\",\"sleep_in_s\":%u,"
         "\"fw\":\"%s\",\"board\":\"%s\",\"frame_bytes\":%u,\"mac\":\"%s\","
-        "\"epd_w\":%u,\"epd_h\":%u,\"colors\":%u}",
+        "\"epd_w\":%u,\"epd_h\":%u,\"colors\":%u,\"frame_format\":\"%s\",\"refresh_failed\":%s}",
         display::isBusy() ? "true" : "false",
         display::lastRefreshEpoch(),
         battery::readMv(),
@@ -47,7 +47,8 @@ static String statusJson() {
         sleepman::sleepInS(),
         FW_VERSION, BOARD_NAME, (unsigned)EPD_FRAME_BYTES,
         wifiportal::macAddress().c_str(),
-        (unsigned)EPD_WIDTH, (unsigned)EPD_HEIGHT, (unsigned)EPD_COLORS);
+        (unsigned)EPD_WIDTH, (unsigned)EPD_HEIGHT, (unsigned)EPD_COLORS,
+        EPD_FRAME_FORMAT, display::refreshFailed() ? "true" : "false");
     return String(buf);
 }
 
@@ -124,13 +125,17 @@ static void handleDisplayUpload() {
 static void handleDisplayPost() {
     sleepman::notifyActivity();
 
+    if (!display::isInitialized() || display::refreshFailed()) {
+        sendJson(503, "{\"error\":\"display unavailable\"}");
+        return;
+    }
+    if (display::isBusy() || (s_uploadOverflow && !s_uploadTarget)) {
+        sendJson(409, "{\"error\":\"refresh in progress\",\"retry_after_s\":30}");
+        return;
+    }
     if (s_uploadOverflow || s_uploadLen != EPD_FRAME_BYTES) {
         sendJson(400, String("{\"error\":\"frame must be exactly ")
                       + String((unsigned)EPD_FRAME_BYTES) + " bytes\"}");
-        return;
-    }
-    if (display::isBusy()) {
-        sendJson(409, "{\"error\":\"refresh in progress\",\"retry_after_s\":30}");
         return;
     }
     uint32_t wait = sleepman::nextAllowedUpdateInS();
@@ -178,11 +183,14 @@ static void handleApPassword() {   // POST /api/ap-password
 
 static void handleTestPattern() {
     sleepman::notifyActivity();
-    if (display::isBusy()) {
-        sendJson(409, "{\"error\":\"refresh in progress\",\"retry_after_s\":30}");
+    if (!display::isInitialized() || display::refreshFailed()) {
+        sendJson(503, "{\"error\":\"display unavailable\"}");
         return;
     }
-    display::showTestPattern();
+    if (!display::showTestPattern()) {
+        sendJson(409, "{\"error\":\"refresh unavailable or in progress\",\"retry_after_s\":30}");
+        return;
+    }
     sendJson(202, "{\"accepted\":true}");
 }
 

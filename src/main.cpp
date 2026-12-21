@@ -78,7 +78,8 @@ void setup() {
                 Serial.println("[pull] image unchanged; skipping refresh");
             } else if (display::begin() && display::submitFrame(frame, EPD_FRAME_BYTES)) {
                 while (display::isBusy()) delay(50);
-                Serial.println("[pull] refresh complete");
+                Serial.println(display::refreshFailed() ? "[pull] refresh failed"
+                                                        : "[pull] refresh complete");
             } else {
                 Serial.println("[pull] display unavailable; keeping current image");
             }

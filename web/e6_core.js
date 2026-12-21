@@ -1,12 +1,12 @@
 "use strict";
 /* Copyright (c) 2026 RockBase-IoT, Chengdu Rockbase Co., Ltd. All rights reserved.
  * ============================================================================
- * e6_core.js — Spectra E6 6-color quantization profile (browser port)
+ * e6_core.js — Six-color quantization for Spectra E6 and SSD2693 (browser port)
  *
  * Byte-identical with the firmware's quantizePack6() in
  * src/display/image_pipeline.cpp:
  *
- *   Palette (packing RGB, wire order = GxEPD2 7-color indices):
+ *   Palette (packing RGB, entry order = GxEPD2 7-color indices):
  *     0 black(0,0,0) 1 white(255,255,255) 2 green(0,204,0)
  *     3 blue(0,51,204) 4 red(204,0,0) 5 yellow(230,230,0)
  *   Distance: d = 299*dr² + 587*dg² + 114*db² (integer)
@@ -21,6 +21,11 @@
  * ============================================================================ */
 
 const E6_W = 1200, E6_H = 1600, E6_FRAME_BYTES = 960000;
+const E6_WIRE_CODES = [0, 1, 2, 3, 4, 5];
+/* Same RGB targets, different native 4bpp color IDs (blue=5, green=6). */
+const SSD2693_WIRE_CODES = [0, 1, 6, 5, 3, 2];
+const E6_VIEW_ORDER = [0, 1, 2, 3, 4, 5];
+const SSD2693_VIEW_ORDER = [0, 1, 5, 4, -1, 3, 2];
 
 /* Packing palette (RGB used for distance + error). Wire order! */
 const E6_PAL_PACK = [
@@ -55,11 +60,9 @@ function e6Nearest(r, g, b) {
 const e6Clamp = v => v < 0 ? 0 : v > 255 ? 255 : v;
 
 /* Floyd-Steinberg, serpentine, rolling two-row error buffers.
- * rgba: Uint8ClampedArray of E6_W*E6_H*4 (canvas ImageData data).
- * Returns the packed 960000-byte frame. */
-function e6QuantizeFS(rgba) {
-  const W = E6_W, H = E6_H;
-  const frame = new Uint8Array(E6_FRAME_BYTES);
+ * rgba: W*H*4 canvas ImageData, with even W. Returns W*H/2 packed bytes. */
+function e6QuantizeFS(rgba, W = E6_W, H = E6_H, wireCodes = E6_WIRE_CODES) {
+  const frame = new Uint8Array(W * H / 2);
   const errR = new Int32Array(2 * W), errG = new Int32Array(2 * W), errB = new Int32Array(2 * W);
   for (let y = 0; y < H; y++) {
     const rowOff = y * W * 4;
@@ -73,8 +76,9 @@ function e6QuantizeFS(rgba) {
       const g = e6Clamp(Math.floor((rgba[p + 1] * 16 + errG[curR + x] + 8) / 16));
       const b = e6Clamp(Math.floor((rgba[p + 2] * 16 + errB[curR + x] + 8) / 16));
       const c = e6Nearest(r, g, b);
-      if (x & 1) frame[orow + (x >> 1)] |= c;
-      else       frame[orow + (x >> 1)] |= c << 4;
+      const wire = wireCodes[c];
+      if (x & 1) frame[orow + (x >> 1)] |= wire;
+      else       frame[orow + (x >> 1)] |= wire << 4;
       const er = r - E6_PAL_PACK[c][0], eg = g - E6_PAL_PACK[c][1], eb = b - E6_PAL_PACK[c][2];
       const xr = fwd ? x + 1 : x - 1, xl = fwd ? x - 1 : x + 1;
       if (xr >= 0 && xr < W) { errR[curR + xr] += er * 7; errG[curR + xr] += eg * 7; errB[curR + xr] += eb * 7; }
@@ -87,12 +91,12 @@ function e6QuantizeFS(rgba) {
 }
 
 /* Packed 4bpp frame -> canvas ImageData through the preview palette. */
-function e6FrameToImageData(frame) {
-  const img = new ImageData(E6_W, E6_H);
+function e6FrameToImageData(frame, W = E6_W, H = E6_H, viewOrder = E6_VIEW_ORDER) {
+  const img = new ImageData(W, H);
   const d = img.data;
-  for (let i = 0; i < E6_W * E6_H; i++) {
+  for (let i = 0; i < W * H; i++) {
     const c = (frame[i >> 1] >> ((i & 1) ? 0 : 4)) & 0x0F;
-    const p = i * 4, v = E6_PAL_VIEW[c] || E6_PAL_VIEW[1];
+    const p = i * 4, v = E6_PAL_VIEW[viewOrder[c]] || E6_PAL_VIEW[1];
     d[p] = v[0]; d[p + 1] = v[1]; d[p + 2] = v[2]; d[p + 3] = 255;
   }
   return img;

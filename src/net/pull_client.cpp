@@ -24,8 +24,12 @@ imagepipe::Profile profile() {
     String value = prefs.getString("profile", "default");
     prefs.end();
     imagepipe::Profile result;
-    return imagepipe::parseProfile(value.c_str(), &result)
-               ? result : imagepipe::Profile::IPP_DEFAULT;
+    if (!imagepipe::parseProfile(value.c_str(), &result)) return imagepipe::Profile::IPP_DEFAULT;
+#if EPD_COLORS == 6
+    // An ESP32-S3 upgraded from 4C may still have RETRO saved in NVS.
+    if (result == imagepipe::Profile::IPP_RETRO) return imagepipe::Profile::IPP_DEFAULT;
+#endif
+    return result;
 }
 
 bool configured() { return url().length() != 0; }

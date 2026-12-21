@@ -31,10 +31,9 @@ CORE = REPO / "web" / "retro_core.js"
 
 # Top-level declarations the quantizers need, and nothing else. Listed
 # explicitly rather than by slicing the file, so a failure names what moved.
-# W/H/FRAME_BYTES come as one statement (`const W = 400, H = 300, ...`), so the
-# list holds the whole statement's first name and extract() returns all of it.
+# This test supplies fixed four-color dimensions in its isolated JS context.
 PAGE_DECLS = [
-    "W", "PAL_PACK", "PAL_VIEW",
+    "PAL_PACK", "PAL_VIEW",
     "clamp", "nearest", "spread", "quantizeDefault",
 ]
 
@@ -116,7 +115,8 @@ def main() -> int:
         print("FAIL: retro_core.js is not loaded as a plain classic <script>")
         return 1
 
-    snippets = "\n".join(extract(js, n) for n in PAGE_DECLS)
+    snippets = ("const W = 400, H = 300, FRAME_BYTES = W * H / 4;\n" +
+                "\n".join(extract(js, n) for n in PAGE_DECLS))
 
     runner = REPO / "out" / "_page_preview_check.js"
     runner.parent.mkdir(parents=True, exist_ok=True)

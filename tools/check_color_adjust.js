@@ -17,7 +17,8 @@ vm.createContext(sandbox);
 for (const script of ["retro_core.js", "color_adjust.js"]) {
   vm.runInContext(fs.readFileSync(path.join(root, "web", script), "utf8"), sandbox);
 }
-const declarations = ["W", "PAL_PACK", "clamp"].map(name => {
+// This regression exercises the four-color path, independent of UI model selection.
+const declarations = ["PAL_PACK", "clamp"].map(name => {
   const line = inline[1].match(new RegExp(`^const ${name}\\s*=.*$`, "m"));
   assert(line, `missing ${name} declaration`);
   return line[0];
@@ -27,7 +28,7 @@ for (const name of ["nearest", "spread", "quantizeDefault"]) {
   assert(block, `missing ${name} function`);
   declarations.push(block[0]);
 }
-vm.runInContext(declarations.join("\n"), sandbox);
+vm.runInContext("const W = 400, H = 300, FRAME_BYTES = W * H / 4;\n" + declarations.join("\n"), sandbox);
 
 const width = 400, height = 300;
 const source = new Uint8ClampedArray(width * height * 4);

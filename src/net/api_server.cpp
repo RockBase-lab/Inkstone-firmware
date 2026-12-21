@@ -18,13 +18,13 @@ namespace api {
 
 static WebServer* s_srv = nullptr;
 
-// Image upload staging. 4-color boards accept JPEG/PNG up to 2MB and decode
+// Image upload staging. NM-EPD-420 boards accept JPEG/PNG up to 2MB and decode
 // them on-device. On the Spectra E6 (frame = 960KB, PSRAM = 4MB) the cap is
 // the frame size itself: the intended channel is the web page, which
 // quantizes in the browser and pushes the packed 4bpp frame. On-device
 // decode still works for small images (the RGB565 source must fit in the
 // remaining PSRAM).
-#if EPD_COLORS == 6
+#if defined(BOARD_ESP32_C5_SPECTRA_E6)
 static const size_t IMG_MAX = EPD_FRAME_BYTES;
 #else
 static const size_t IMG_MAX = 2 * 1024 * 1024;
@@ -156,8 +156,13 @@ static void handleDisplay() {
     sleepman::notifyActivity();
     if (!requireAuth()) return;
 
+    if (!display::isInitialized() || display::refreshFailed()) {
+        sendJson(503, "{\"error\":\"display unavailable\"}");
+        return;
+    }
     if (s_imgOverflow || s_imgLen == 0) {
-        sendJson(400, "{\"error\":\"body empty or exceeds 2MB\"}");
+        sendJson(400, String("{\"error\":\"body empty or exceeds ")
+                      + String((unsigned)IMG_MAX) + " bytes\"}");
         return;
     }
     if (display::isBusy()) {
@@ -188,7 +193,7 @@ static void handleDisplay() {
     }
 #if EPD_COLORS == 6
     if (prof == imagepipe::Profile::IPP_RETRO) {
-        sendJson(400, "{\"error\":\"retro is a 4-color profile; on Spectra E6 use default|none\"}");
+        sendJson(400, "{\"error\":\"retro is a 4-color profile; use default|none\"}");
         return;
     }
 #endif
@@ -229,8 +234,7 @@ static void handleDisplay() {
                           "\"hint\":\"retro requires more PSRAM\"}");
         } else {
             sendJson(422, "{\"error\":\"decode/quantize failed\","
-                          "\"hint\":\"on Spectra E6 large sources may not fit; "
-                          "use the web page to quantize and push a packed frame\"}");
+                          "\"hint\":\"use the web page to quantize and push a packed frame\"}");
         }
         return;
     }
@@ -255,7 +259,12 @@ static void handleStatus() {
         "\"post_refresh_grace_s\":%u,\"sched_wake_s\":%u,\"batt_low_mv\":%u,"
         "\"next_allowed_update\":%u,"
         "\"stay_awake\":%s,\"boot_count\":%u,"
+        "\"board\":\"%s\",\"frame_bytes\":%u,\"frame_format\":\"%s\",\"refresh_failed\":%s,"
+#if EPD_COLORS == 6
+        "\"profiles\":[\"default\",\"none\"]}",
+#else
         "\"profiles\":[\"default\",\"retro\",\"none\"]}",
+#endif
         display::isBusy() ? "true" : "false",
         (unsigned)display::lastRefreshEpoch(),
         (unsigned)battery::readMv(),
@@ -272,7 +281,9 @@ static void handleStatus() {
             ? 0u
             : (unsigned)(display::lastRefreshEpoch() + sleepman::nextAllowedUpdateInS()),
         sleepman::stayAwake() ? "true" : "false",
-        (unsigned)sleepman::bootCount());
+        (unsigned)sleepman::bootCount(),
+        BOARD_NAME, (unsigned)EPD_FRAME_BYTES, EPD_FRAME_FORMAT,
+        display::refreshFailed() ? "true" : "false");
     String j = String(buf);
     j.remove(j.length() - 1);   // drop the trailing }
     j += ",\"auth_open\":";
@@ -400,6 +411,12 @@ static void handlePullConfig() {
         return;
     }
 
+#if EPD_COLORS == 6
+    if (selected == imagepipe::Profile::IPP_RETRO) {
+        sendJson(400, "{\"error\":\"retro is a 4-color profile; use default|none\"}");
+        return;
+    }
+#endif
     sleepman::Params updated = sleepman::params();
     if (!source.isEmpty() && updated.schedWakeS == 0) updated.schedWakeS = 3600;
     if (!input["interval_s"].isNull()) {

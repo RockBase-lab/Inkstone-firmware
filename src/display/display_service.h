@@ -18,6 +18,8 @@
 //   6-color Spectra E6: 4 bits/px, 2 pixels per byte MSB nibble first, nibble =
 //   GxEPD2 7-color index (0 black 1 white 2 green 3 blue 4 red 5 yellow);
 //   the driver translates to panel-native codes when clocking the frame out.
+//   6-color SSD2693: same 4bpp layout, already native (0 black 1 white
+//   2 yellow 3 red 5 blue 6 green).
 // ============================================================================
 
 #include <Arduino.h>
@@ -46,8 +48,8 @@ bool submitFrame(const uint8_t* frame, size_t len);
 uint8_t* stagingBuffer();
 bool submitStagedFrame();
 
-// Built-in 4-color stripe test pattern (T1 acceptance / factory self-check).
-void showTestPattern();
+// Built-in panel color-stripe test. Returns true if the refresh starts.
+bool showTestPattern();
 
 // Display a frame restored from the NVS cache on cold boot. Counted as a
 // non-user refresh (does not consume the rate-limit quota).
@@ -55,6 +57,7 @@ void showSavedFrame(const uint8_t* frame);
 
 State       state();
 bool        isBusy();
+bool        refreshFailed();         // driver detected an offline panel; reboot required
 uint32_t    lastRefreshEpoch();      // Unix time of last refresh completion (0 = never)
 uint32_t    lastRefreshMillis();     // millis() of last refresh completion (0 = never)
 uint32_t    lastUserRefreshMillis(); // millis() of last user-requested refresh (rate

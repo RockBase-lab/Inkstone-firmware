@@ -10,8 +10,9 @@
 namespace imagepipe {
 
 #if EPD_COLORS == 6
-// ─── 6-color Spectra E6 palette (wire order = GxEPD2 7-color indices) ──────
-// 0 black, 1 white, 2 green, 3 blue, 4 red, 5 yellow. Packing RGB values match
+// ─── 6-color palette (black, white, green, blue, red, yellow) ─────────────
+// Quantize against the same six RGB targets on both panels, then map the
+// selected palette index to the board's wire code. RGB values match
 // the reference dither service palette (esp32-spectra-e6 ImageScreen.cpp):
 // 000000, ffffff, 00cc00, 0033cc, cc0000, e6e600.
 static const int16_t PAL[6][3] = {
@@ -57,7 +58,7 @@ static inline int clamp255(int32_t v) { return v < 0 ? 0 : (v > 255 ? 255 : (int
 // ─── Quantize + pack ────────────────────────────────────────────────────────
 #if EPD_COLORS == 6
 
-// 6-color 4bpp: nibble = palette index, 2 px/byte MSB first.
+// 6-color 4bpp: nibble = panel-specific wire code, 2 px/byte MSB first.
 // Floyd-Steinberg with the same integer arithmetic as the 4-color path and
 // web/e6_core.js (error accumulated as 1/16, weights 7/3/5/1, serpentine),
 // but with rolling two-row error buffers: at 1200x1600 a full-frame int32
@@ -100,12 +101,12 @@ static void quantizePack6(const uint16_t* src, int srcW, int srcH,
             rowRgb[x * 3 + 2] = (uint8_t)((p & 0x1F) * 255 / 31);
         }
 
-        int32_t* curR = errR + (y & 1) * W;
-        int32_t* curG = errG + (y & 1) * W;
-        int32_t* curB = errB + (y & 1) * W;
-        int32_t* nxtR = errR + ((y + 1) & 1) * W;
-        int32_t* nxtG = errG + ((y + 1) & 1) * W;
-        int32_t* nxtB = errB + ((y + 1) & 1) * W;
+        int32_t* curR = dither ? errR + (y & 1) * W : nullptr;
+        int32_t* curG = dither ? errG + (y & 1) * W : nullptr;
+        int32_t* curB = dither ? errB + (y & 1) * W : nullptr;
+        int32_t* nxtR = dither ? errR + ((y + 1) & 1) * W : nullptr;
+        int32_t* nxtG = dither ? errG + ((y + 1) & 1) * W : nullptr;
+        int32_t* nxtB = dither ? errB + ((y + 1) & 1) * W : nullptr;
         if (dither) { memset(nxtR, 0, W * 4); memset(nxtG, 0, W * 4); memset(nxtB, 0, W * 4); }
 
         const bool fwd = (y % 2 == 0);
@@ -121,8 +122,9 @@ static void quantizePack6(const uint16_t* src, int srcW, int srcH,
                 r = rowRgb[x * 3]; g = rowRgb[x * 3 + 1]; b = rowRgb[x * 3 + 2];
             }
             int c = nearestColor(r, g, b);
-            if (x & 1) orow[x >> 1] |= (uint8_t)c;
-            else       orow[x >> 1] |= (uint8_t)(c << 4);
+            const uint8_t wire = EPD_WIRE_CODES[c];
+            if (x & 1) orow[x >> 1] |= wire;
+            else       orow[x >> 1] |= (uint8_t)(wire << 4);
 
             if (!dither) continue;
             int32_t er = (r - PAL[c][0]), eg = (g - PAL[c][1]), eb = (b - PAL[c][2]);
@@ -205,8 +207,7 @@ static bool composeFrameImpl(const uint16_t* src, int srcW, int srcH,
     int offX = (srcW - cropW) / 2, offY = (srcH - cropH) / 2;
 
 #if EPD_COLORS == 6
-    // RETRO is a 4-color profile (OKLab palette tuned for BWRY); on E6 the
-    // Floyd-Steinberg path is the only supported one (step 1 of the E6 port).
+    // RETRO is tuned for BWRY; six-color panels support Floyd-Steinberg or none.
     if (prof == Profile::IPP_RETRO) {
         Serial.println("[img] retro profile not supported on 6-color panels");
         return false;

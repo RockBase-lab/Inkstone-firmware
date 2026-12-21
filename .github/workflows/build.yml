@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        env_name: [nm-epd-420-4c]
+        env_name: [nm-epd-420-4c, NM-EPD-420-6C]
     steps:
       - uses: actions/checkout@v5
 
@@ -24,6 +24,7 @@ jobs:
         run: |
           pip install pillow numpy
           python tools/convert_image.py --selftest
+          python tools/check_e6_parity.py --ssd2693
 
       - name: Cache PlatformIO
         uses: actions/cache@v5

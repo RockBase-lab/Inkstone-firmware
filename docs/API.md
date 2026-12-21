@@ -16,6 +16,14 @@ home networks; keep it off if the device may join untrusted networks.
 so users do not need to look up its IP. Only one device using this fixed
 hostname should be active on a LAN.
 
+For **NM-EPD-420-6C**, use `frame_format: "ssd2693-4bpp"` and `frame_bytes: 60000`
+from `/status` or `/api/v1/status`. A raw frame is 400×300, row-major,
+two pixels per byte (even column in the high nibble). The codes are black `0`,
+white `1`, yellow `2`, red `3`, blue `5`, green `6`. JPEG/PNG support
+`default` (six-color Floyd–Steinberg) or `none`; `retro` is 4C-only.
+After HTTP 202, wait for `busy` to become false, then check `refresh_failed`.
+The examples below use the 4C frame format unless stated otherwise.
+
 ## POST /api/v1/display — main endpoint
 
 | Content-Type | body | handling |
@@ -54,6 +62,16 @@ For an interactive side-by-side comparison, use the upload page — it renders b
 and lets the user pick. Both profiles are byte-identical across the firmware, the
 browser and `tools/convert_image.py`; see `docs/RETRO.md`.
 
+The upload page also offers exposure, saturation, contrast and a three-point
+Tone Curve before the two quantizers. The curve adjusts luminance with fixed
+black/white endpoints; moving a control point replaces RETRO's built-in tone
+curve in the browser to avoid stacking two tone curves. Neutral settings keep
+the original quantizer output. It sends the resulting packed raw frame; these adjustments
+are browser-only and do not affect JPEG/PNG uploads to this API or scheduled
+JPEG/PNG pull. The existing cross-port parity guarantee applies to the same
+RGB888 input to each quantizer; matching adjusted images across clients would
+also require the same preprocessing parameters and implementation on each port.
+
 | code | meaning |
 |---|---|
 | 202 | accepted, async refresh (~30 s) |
@@ -69,6 +87,7 @@ browser and `tools/convert_image.py`; see `docs/RETRO.md`.
 ```json
 {"busy":false,"last_update":1726..., "battery_mv":3902,"ip":"192.168.1.66",
  "ssid":"Home","mode":"sta","sleep_in_s":241,"min_interval_s":60,
+ "idle_timeout_s":300,"post_refresh_grace_s":120,"sched_wake_s":0,"batt_low_mv":3400,
  "next_allowed_update":1726...,"stay_awake":false,"boot_count":7,
  "auth_open":false,"profiles":["default","retro","none"]}
 ```
@@ -76,10 +95,42 @@ browser and `tools/convert_image.py`; see `docs/RETRO.md`.
 `profiles` lists the quantization profiles this build accepts, so a caller can
 discover capability rather than probe for it.
 
+## GET /api/v1/pull and POST /api/v1/pull
+
+Both require the device Bearer token (unless open mode is enabled). `GET`
+returns the saved pull source, quantization profile and timer interval:
+
+```json
+{"url":"http://192.168.1.20/frame.jpg","profile":"retro","interval_s":3600}
+```
+
+`POST` accepts a JSON object with required `url` and optional `profile`
+(`default`, `retro`, `none`) and `interval_s`. A new URL defaults to 3600 s
+if the timer was disabled; `"url":""` disables scheduled pull. The interval
+must be at least the current minimum refresh interval and at most 604800 s.
+These settings are persisted in NVS. Timer wakes use STA only: if Wi-Fi or
+the fetch fails, the old image stays visible and the device sleeps again.
+Button wakes and cold boots still enter the normal web/API service window.
+
+The first implementation accepts **HTTP only**, intended for a trusted LAN;
+HTTPS requires certificate validation and is not yet supported. The URL is
+limited to 256 characters. Redirects and chunked/unknown-length responses
+are rejected. Respond with `200`, a `Content-Length` no greater than 2 MiB,
+and `Content-Type: application/octet-stream` (exactly 30000 bytes of fixed
+2bpp panel codes), `image/jpeg`, or `image/png`. Raw data bypasses the
+profile; JPEG/PNG use the same on-device quantizers as `/api/v1/display`.
+An identical frame skips the panel refresh. Pull does not expose a web server
+during the scheduled wake; there is no HA push or ETag/304 support yet.
+
 ## POST /api/v1/sleep
 
-- `{"delay_s": N}` — enter deep sleep N seconds from now
+- `{"delay_s": N}` — enter deep sleep N seconds from now; `0` sleeps as soon
+   as any refresh already in progress finishes
 - `{"stay_awake": true|false}` — stay-awake mode (kept in RTC, survives reboot)
+- Set one or more persisted parameters: `{"idle_timeout_s":300,
+   "post_refresh_grace_s":120,"min_refresh_interval_s":60,"sched_wake_s":0,
+   "batt_low_mv":3400}`. `min_refresh_interval_s` cannot be lowered below the
+   firmware safety floor. The response returns all effective values.
 
 ## POST /api/v1/token — rotate token, returns `{"token":"..."}`
 
@@ -106,19 +157,19 @@ mode. `auth_open` in `/api/v1/status` and `/setup-info` reflects the state.
 row-major; full frame 400×300/4 = 30000 bytes. Reference implementation:
 `tools/convert_image.py`.
 
-**Index order is per-profile.** The packer writes the palette index straight
-into the byte, so each profile defines its own order:
+**The wire codes are fixed across profiles.** RETRO uses red=2/yellow=3 only
+inside its matching palette; it swaps those indices to the panel codes before
+packing. The RGB values below are for quantization/preview, not wire colors:
 
-| index | `default` | `retro` |
-|---|---|---|
-| 0 | black (0,0,0) | black (35,31,32) |
-| 1 | white (255,255,255) | white (233,231,222) |
-| 2 | **yellow** (255,210,0) | **red** (193,80,62) |
-| 3 | **red** (200,30,30) | **yellow** (229,197,79) |
+| wire code | panel color | `default` matching RGB | `retro` matching RGB |
+|---|---|---|---|
+| 0 | black | (0,0,0) | (35,31,32) |
+| 1 | white | (255,255,255) | (233,231,222) |
+| 2 | yellow | (255,210,0) | (229,197,79) |
+| 3 | red | (200,30,30) | (193,80,62) |
 
-Red and yellow are swapped between the two, and the RETRO values are the warm
-panel-calibrated ones rather than pure RGB. A caller that decodes a frame must
-know which profile produced it.
+Raw frames carry no profile marker. A decoder always interprets wire codes by
+panel color; a preview may choose a profile-specific RGB palette separately.
 
 ---
 
@@ -133,6 +184,8 @@ token 首次启动随机生成（32 位 hex），显示在 AP 模式页面与串
 家用可信网络可开；设备会暴露到不可信网络时请保持关闭。
 
 **mDNS 访问**：配网后设备地址为 `inkstone.local`，无需查询 IP；同一局域网内只应有一台设备使用该固定名称。
+
+**NM-EPD-420-6C**：从 `/status` 或 `/api/v1/status` 获取 `frame_format: "ssd2693-4bpp"` 和 `frame_bytes: 60000`。原始帧为 400×300、逐行排列，每字节两个像素，偶数列在高半字节；黑 `0`、白 `1`、黄 `2`、红 `3`、蓝 `5`、绿 `6`。JPEG/PNG 支持 `default`（六色 Floyd–Steinberg）和 `none`，不支持 `retro`。收到 HTTP 202 后，等待 `busy` 变为 `false`，再检查 `refresh_failed`。下文示例默认使用四色帧格式。
 
 ## POST /api/v1/display — 主接口
 
@@ -170,6 +223,14 @@ token 首次启动随机生成（32 位 hex），显示在 AP 模式页面与串
 两种方案在固件、浏览器、`tools/convert_image.py` 三端逐字节一致，
 详见 `docs/RETRO.md`。
 
+上传页还可以在两套量化器之前调整曝光、饱和度、对比度和三个控制点的影调曲线，
+然后推送已打包 raw 帧。曲线固定黑白端点，调整暗部/中间调/高光的亮度；
+曲线偏离默认直线时，浏览器 RETRO 跳过其内置影调曲线，避免叠加。
+默认参数不改变原量化结果。
+这些调整目前仅在浏览器生效，直接向 API 上传 JPEG/PNG 或定时 pull JPEG/PNG
+不应用网页参数。现有三端逐字节一致保证针对量化器收到的**同一 RGB888 输入**；
+若要不同客户端对调色后的源图也一致，还须同步预处理参数及其实现。
+
 | 状态码 | 含义 |
 |---|---|
 | 202 | 已接受，异步刷新（约 30 s） |
@@ -185,16 +246,43 @@ token 首次启动随机生成（32 位 hex），显示在 AP 模式页面与串
 ```json
 {"busy":false,"last_update":1726..., "battery_mv":3902,"ip":"192.168.1.66",
  "ssid":"Home","mode":"sta","sleep_in_s":241,"min_interval_s":60,
+ "idle_timeout_s":300,"post_refresh_grace_s":120,"sched_wake_s":0,"batt_low_mv":3400,
  "next_allowed_update":1726...,"stay_awake":false,"boot_count":7,
  "auth_open":false,"profiles":["default","retro","none"]}
 ```
 
 `profiles` 列出本固件支持的量化方案，调用方可直接发现能力而不必试探。
 
+## GET /api/v1/pull 与 POST /api/v1/pull
+
+均需要设备 Bearer token（开放模式除外）。`GET` 返回保存的 URL、量化方案和
+定时周期，例如：
+
+```json
+{"url":"http://192.168.1.20/frame.jpg","profile":"retro","interval_s":3600}
+```
+
+`POST` 接受 JSON 对象，`url` 必填，`profile` 可选（`default`、`retro`、
+`none`），`interval_s` 可选。首次配置 URL 时如计时器未启用则默认 3600 秒；
+`"url":""` 关闭定时拉取。周期不得低于当前最短刷新间隔，最长 604800 秒。
+配置持久化到 NVS。计时唤醒只尝试 STA，联网/下载失败时保留屏上旧图并回睡；
+按键唤醒和冷启动仍进入正常网页/API 服务窗口。
+
+首版仅支持**可信局域网 HTTP**，尚不支持需要证书校验的 HTTPS；URL 最长
+256 字符，不跟随重定向，不支持 chunked 或未知长度响应。图片服务须返回
+`200`、不超过 2 MiB 的 `Content-Length`，以及 `Content-Type` 为
+`application/octet-stream`（严格 30000 字节固定 2bpp 面板色码）、
+`image/jpeg` 或 `image/png`。raw 不再量化；JPEG/PNG 使用与
+`/api/v1/display` 相同的设备端量化器。帧字节不变则跳过全刷。
+定时唤醒期间不启动网页服务器；HA 回推与 ETag/304 尚未实现。
+
 ## POST /api/v1/sleep
 
-- `{"delay_s": N}` — N 秒后进入深度睡眠
+- `{"delay_s": N}` — N 秒后进入深度睡眠；`0` 表示当前刷屏完成后立即休眠
 - `{"stay_awake": true|false}` — 常醒模式（RTC 保持，重启保留）
+- 可设置一个或多个持久化参数：`{"idle_timeout_s":300,
+  "post_refresh_grace_s":120,"min_refresh_interval_s":60,"sched_wake_s":0,
+  "batt_low_mv":3400}`。`min_refresh_interval_s` 不能低于固件安全下限；响应会返回全部生效值。
 
 ## POST /api/v1/token — 轮换 token，返回 `{"token":"..."}`
 
@@ -218,15 +306,15 @@ AP 模式可直接调用；STA 模式需 token。`/api/v1/status` 与 `/setup-in
 2bit/px：0=黑 1=白 2=黄 3=红；每字节 4 像素 MSB 优先；行优先；
 整帧 400×300/4 = 30000 字节。参考实现：`tools/convert_image.py`。
 
-**索引顺序随 profile 而异。** 打包时索引直接写进字节，所以每个 profile
-各自定义顺序：
+**所有 profile 使用同一套面板线格式。** RETRO 在匹配色盘内部使用红=2、黄=3，
+打包时会把它们交换回面板固定色码。下列 RGB 是量化/预览用的值，不是线格式：
 
-| 索引 | `default` | `retro` |
-|---|---|---|
-| 0 | 黑 (0,0,0) | 黑 (35,31,32) |
-| 1 | 白 (255,255,255) | 白 (233,231,222) |
-| 2 | **黄** (255,210,0) | **红** (193,80,62) |
-| 3 | **红** (200,30,30) | **黄** (229,197,79) |
+| 线上色码 | 面板颜色 | `default` 匹配 RGB | `retro` 匹配 RGB |
+|---|---|---|---|
+| 0 | 黑 | (0,0,0) | (35,31,32) |
+| 1 | 白 | (255,255,255) | (233,231,222) |
+| 2 | 黄 | (255,210,0) | (229,197,79) |
+| 3 | 红 | (200,30,30) | (193,80,62) |
 
-红与黄的索引在两套之间是**相反的**，且 RETRO 用的是面板校准暖色而非纯 RGB。
-解码一帧之前必须知道它是哪套方案产出的。
+raw 帧本身不含 profile 标记；解码时按面板色码还原颜色，预览时可另选匹配的
+RGB 调色盘。

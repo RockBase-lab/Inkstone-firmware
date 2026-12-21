@@ -34,6 +34,8 @@
 #define EPD_WIDTH        1200
 #define EPD_HEIGHT       1600
 #define EPD_COLORS       6
+#define EPD_FRAME_FORMAT "spectra-e6-4bpp"
+#define EPD_6C_WIRE_CODES {0, 1, 2, 3, 4, 5}   // black, white, green, blue, red, yellow
 #define EPD_FRAME_BYTES  (EPD_WIDTH * EPD_HEIGHT / 2)
 #define EPD_BYTE_WHITE   0x11   // full byte of "white" pixels (nibble 1, twice)
 
